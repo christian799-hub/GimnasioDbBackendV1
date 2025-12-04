@@ -1,0 +1,127 @@
+using Gimnasio.Core.CustomEntities;
+using Gimnasio.Core.Entities;
+using Gimnasio.Core.Enum;
+using Gimnasio.Core.Interfaces;
+using Gimnasio.Core.Services;
+using Gimnasio.Infrastructure.Data;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.IdentityModel.Tokens;
+using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Security.Claims;
+using System.Text;
+using System.Threading.Tasks;
+
+namespace Gimnasio.Api.Controllers
+{
+    
+    [Route("api/[controller]")]
+    [ApiController]
+    public class TokenController : ControllerBase
+    {
+        private readonly IConfiguration _configuration;
+        private readonly ISecurityService _securityService;
+        private readonly IPasswordService _passwordService;
+
+        public TokenController(IConfiguration configuration, ISecurityService securityService, IPasswordService passwordService)
+        {
+            _configuration = configuration;
+            _securityService = securityService;
+            _passwordService = passwordService;
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> Authentication(UserLogin userLogin)
+        {
+            //Si es usuario valido
+            var validation = await IsValidUser(userLogin);
+            if (validation.Item1)
+            {
+                var token = GenerateToken(validation.Item2);
+                return Ok(new { token });
+            }
+
+            return NotFound("Credenciales no válidas");
+        }
+
+        private async Task<(bool, Security)> IsValidUser(UserLogin userLogin)
+        {
+            var user = await _securityService.GetLoginByCredentials(userLogin);
+            var isValidHash = _passwordService.Check(user.Password, userLogin.Password);
+            return (isValidHash, user);
+        }
+
+        private string GenerateToken(Security security)
+        {
+            string secretKey = _configuration["Authentication:SecretKey"];
+
+            //Header
+            var symmetricSecurityKey =
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
+            var signingCredentials =
+                new SigningCredentials(symmetricSecurityKey,
+                    SecurityAlgorithms.HmacSha256);
+            var header = new JwtHeader(signingCredentials);
+
+            //Body Payload (Claims)
+            var claims = new[]
+            {
+                new Claim("Name", security.Name),
+                new Claim("Login", security.Login),
+                new Claim(ClaimTypes.Role, security.Role.ToString())
+            };
+            var payload = new JwtPayload(
+                issuer: _configuration["Authentication:Issuer"],
+                audience: _configuration["Authentication:Audience"],
+                claims: claims,
+                notBefore: DateTime.UtcNow,
+                expires: DateTime.UtcNow.AddMinutes(2)
+                );
+
+            //Firma
+            var token = new JwtSecurityToken(header, payload);
+
+            //Serializar el token
+            return new JwtSecurityTokenHandler().WriteToken(token);
+        }
+
+
+        [HttpGet("Test")]
+        public async Task<IActionResult> Test(UserLogin userLogin)
+        {
+            var result = new 
+            {
+                ConnectionMysql = _configuration["ConnectionsStrings:MySqlConnection"],
+                ConnectionSqlServer = _configuration["ConnectionsStrings:SqlServerConnection"]
+            };
+            
+            return Ok(result);
+        }
+        [HttpGet("Config")]
+        public async Task<IActionResult> GetConfig()
+        {
+            try
+            {
+                var connectionStringMySql = _configuration["ConnectionStrings:ConnectionMySql"];
+                var connectionStringSqlServer = _configuration["ConnectionStrings:ConnectionSqlServer"];
+
+                var result = new
+                {
+                    connectionStringMySql = connectionStringMySql ?? "My SQL NO CONFIGURADO",
+                    connectionStringSqlServer = connectionStringSqlServer ?? "SQL SERVER NO CONFIGURADO",
+                    AllConnectionStrings = _configuration.GetSection("ConnectionStrings").GetChildren().Select(x => new { Key = x.Key, Value = x.Value }),
+                    Environment = _configuration["ASPNETCORE_ENVIRONMENT"] ?? "ASPNETCORE_ENVIRONMENT NO CONFIGURADO",
+                    Authentication = _configuration.GetSection("Authentication").GetChildren().Select(x => new { Key = x.Key, Value = x.Value })
+                };
+
+                return Ok(result);
+            }
+            catch (Exception err)
+            {
+                return StatusCode((int)HttpStatusCode.InternalServerError, err.Message);
+            }
+        }
+    }
+}
